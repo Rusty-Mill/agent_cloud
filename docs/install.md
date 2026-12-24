@@ -222,6 +222,22 @@ Phases 0-3 worked with these changes. Each was found by failure; `scripts/m0-smo
    kernel API filesystems to `systemd-remount-fs.service`), so there is no `dev-shm.mount` to check; only a
    reboot exercises the boot path.
 
+10. **Fedora 45 (tried 2026-12-24 in a throwaway VM on a Ryzen AI 9 HX 370 host; not BaileyServ).** Three
+    differences from note 4 and the notes above, each found by failure:
+    - The packaged `/usr/share/kata-containers/defaults/configuration.toml` (kata-containers 3.28.0) sets
+      `kernel = "/var/cache/kata-containers/vmlinux.container"`, but `kata-osbuilder.sh -c` only makes
+      `vmlinuz.container`, so `kata-runtime check` fails with "file ... vmlinux.container does not exist".
+      After copying the config to `/etc/kata-containers/`, point `kernel` at `vmlinuz.container`.
+    - `scripts/kata-image.sh` fails in `dracut` ("Module 'dbus' depends on module 'dbus-daemon'") until
+      `dbus-daemon` is installed, and it needs `cpio`: `sudo dnf install -y dbus-daemon dbus-broker cpio dracut`.
+    - **Nested virtualization did not work [unresolved].** In a Fedora 45 VM (QEMU, CPU type `host`,
+      `kvm_amd nested=1`, 8 vCPUs, 20 GB, guest kernel 7.2.11) Kata installed, `kata-runtime check`
+      passed and the sandbox VM booted and connected to virtiofsd, but every container create, even
+      busybox, failed after about 5 s with `CreateContainerRequest timed out: context deadline exceeded`
+      (`create_container_timeout = 180` changed nothing). Booting the same kernel and initrd by hand
+      showed the guest and kata-agent starting. The cause was not found, so the nested route in
+      [sizing.md](sizing.md) stays **[not measured]**. Cards #1060 and #1061 need a bare-metal host.
+
 ## Host services
 
 Unit files and the rule live in [`deploy/`](../deploy). Install from the repo root.
