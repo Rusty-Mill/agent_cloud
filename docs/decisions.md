@@ -1775,12 +1775,25 @@ v48.0, host kernel 7.3.6):**
 - *Reclaim (ADR-032):* the guest loaded `virtio_balloon` with the live initrd, no `fix-kata-initrd.sh`; Cloud
   Hypervisor reports `free_page_reporting: true`. Touch then free 1500 MiB: sandbox cgroup 317 -> 1796 -> 347 MiB
   within 10 s, 327 MiB at +100 s (QEMU: 1857 -> 377 within 60 s, with the balloon loaded by hand).
-- *Desktop image:* `desktop-smoke.sh` passes (Xorg dummy 1920x1080, xfce4-session, xfwm4, Chromium with the
-  mandatory policies), guest used 732 MiB. Its one FAIL is the script reading `memory.current` of `kata_<id>`.
-- *Big build:* nushell 0.117.0 release build in a 6144 MiB guest, 2 vCPUs: 3891 s (QEMU 4532 s), no guest OOM,
+- *Desktop image:* the guest checks pass (Xorg dummy 1920x1080, xfce4-session, xfwm4, Chromium with the
+  mandatory policies; guest used 732 MiB), but **`desktop-smoke.sh` as a whole exited FAIL**: it reads
+  `memory.current` of `kata_<id>`, which has no memory controller here (below). That is missing per-sandbox
+  telemetry, not a desktop fault, but the script did not pass and was not changed.
+- *Big build:* nushell 0.117.0 release build in a 6144 MiB guest, 2 vCPUs: 3891 s (the QEMU figure, 4532 s, is
+  from a different run under a different guard and `memory.max`, so the two are **not** a like-for-like
+  performance comparison), no guest OOM,
   guest peak 3485 MiB. The `spike` cgroup peaked at 9119 MiB (virtiofsd and page cache count). A watchdog with
   `bench-guard.sh`'s thresholds and the default swap rate never tripped. No `memory.max` was set, so the squeeze
   ADR-033 describes was not exercised.
+**Receipt and limits of the evidence.** Versions: Kata 3.26.0 static tarball (sha256 matched GitHub's published
+digest), Cloud Hypervisor v48.0, host kernel 7.3.6-200.fc44, nushell 0.117.0, images `agent-shell:dev` and
+`agent-desktop:dev`, agent_cloud at b18bec3. Boundaries: the cgroup figures are the `spike` parent cgroup's
+`memory.current`/`memory.peak` (the sandbox cgroup has no memory files), so they include virtiofsd and host page
+cache, unlike the QEMU figures in sizing.md; guest figures are from inside the guest. Provenance: one run per check,
+taken by the host-side session; the raw samples are on BaileyServ (`~/spike-clh-2026-12-30.md` and
+`~/spike-clh-2026-12-30-data/`) and have **not** been reviewed from outside the host or attached here. A redacted
+receipt is not yet in the repo; until one is attached, treat these numbers as reported, not independently
+established, and not as a performance claim.
 **Differences that block adoption today:**
 - *Guest RAM is a memfd (`memfd:ch_ram`), not a `/dev/shm` file.* `/dev/shm` stayed at 1 MiB. ADR-012 admission and
   `ac-ctr::capacity` count `/dev/shm` and would admit without limit. Admission must read cgroup memory.
@@ -1811,7 +1824,8 @@ same time. If adopted, the work is, in order:
 - *gVisor:* rejected for the wall in ADR-025.
 - *QEMU `microvm` machine type:* keeps QEMU's attack surface for a boot-time gain.
 **Consequences:** nothing changes in the product. `/opt/kata`, `/usr/local/bin/containerd-shim-kata-clh-v2` and a
-spike config remain on BaileyServ outside the dnf install; `sudo rm -rf /opt/kata /usr/local/bin/containerd-shim-kata-clh-v2`
-removes them. The full survey and sources are in the project file `agent-cloud/research/microvm-candidates-2026-12-30.md`.
+spike config remain on BaileyServ outside the dnf install. Removing them (`sudo rm -rf /opt/kata
+/usr/local/bin/containerd-shim-kata-clh-v2`), any admission or guard validation, installation, deployment or
+host change are separate operations, each needing the owner's explicit authorisation; this ADR requests none. The full survey and sources are in the project file `agent-cloud/research/microvm-candidates-2026-12-30.md`.
 **Not tested:** repeat runs, `ac-ctr` end to end, viewer, egress, backups, pause/resume/fork, sizes other than
 2048 and 6144, Kata 4.x, `memory.max` under a big build.
