@@ -1757,3 +1757,61 @@ agent without a guest OOM or the host guard stopping it, while default agents an
 fit, as now. Kata's annotation allowlist widens by one key, which only the gateway sets (agents cannot set
 annotations). State gains one per-agent file.
 **Not now:** vCPU sizes; changing a running or paused agent's size; jobs choosing a size; sizes per token.
+
+## ADR-034: Cloud Hypervisor as a second Kata hypervisor
+**Status:** proposed (2026-12-30). Nothing is built; QEMU stays the only supported hypervisor. Spike run on
+BaileyServ at Nano's request (project thread); one run per check, raw samples in `~/spike-clh-2026-12-30-data/`
+on the host (not in the repo). Not a replacement of Kata (ADR-001): the same shim, `ctr` path, virtio-fs
+workspace and annotations, with a different hypervisor behind them.
+**Context:** a survey of microVM runtimes (Firecracker, libkrun, crosvm, Edera, Flintlock, unikernels and others)
+found no case for leaving Kata. Firecracker has no virtio-fs, which our workspace model needs. Edera needs Xen.
+Unikernels cannot run a shell agent and a desktop. Kata 4.0 (2026-07) makes its Rust runtime the default; the Go
+runtime we run (3.26) is deprecated and may be removed no sooner than 5.0 (forecast Q1 2028), so there is no
+deadline. The one candidate worth testing was Kata's Cloud Hypervisor (Rust VMM, much smaller than QEMU).
+**Spike result (BaileyServ, Kata 3.26.0 static tarball in `/opt/kata` beside the dnf install, Cloud Hypervisor
+v48.0, host kernel 7.3.6):**
+- *Boot:* agent-shell booted first try; `/` and `/workspace` are virtio-fs read-write; the `default_memory`
+  annotation (3072) took effect (guest MemTotal 2955 MiB).
+- *Reclaim (ADR-032):* the guest loaded `virtio_balloon` with the live initrd, no `fix-kata-initrd.sh`; Cloud
+  Hypervisor reports `free_page_reporting: true`. Touch then free 1500 MiB: sandbox cgroup 317 -> 1796 -> 347 MiB
+  within 10 s, 327 MiB at +100 s (QEMU: 1857 -> 377 within 60 s, with the balloon loaded by hand).
+- *Desktop image:* `desktop-smoke.sh` passes (Xorg dummy 1920x1080, xfce4-session, xfwm4, Chromium with the
+  mandatory policies), guest used 732 MiB. Its one FAIL is the script reading `memory.current` of `kata_<id>`.
+- *Big build:* nushell 0.117.0 release build in a 6144 MiB guest, 2 vCPUs: 3891 s (QEMU 4532 s), no guest OOM,
+  guest peak 3485 MiB. The `spike` cgroup peaked at 9119 MiB (virtiofsd and page cache count). A watchdog with
+  `bench-guard.sh`'s thresholds and the default swap rate never tripped. No `memory.max` was set, so the squeeze
+  ADR-033 describes was not exercised.
+**Differences that block adoption today:**
+- *Guest RAM is a memfd (`memfd:ch_ram`), not a `/dev/shm` file.* `/dev/shm` stayed at 1 MiB. ADR-012 admission and
+  `ac-ctr::capacity` count `/dev/shm` and would admit without limit. Admission must read cgroup memory.
+- *The sandbox cgroup `/sys/fs/cgroup/<ns>/kata_<id>` has no memory controller* (the parent's `subtree_control` is
+  `cpuset cpu`), so ADR-023's `memory.max` does not bind and per-sandbox `memory.current` is unreadable. It needs
+  `+memory` enabled in the agents cgroup, then ADR-023's guest+overhead rule re-measured.
+- *Process names change:* `cloud-hypervisor` (its `comm` is cut to `cloud-hyperviso`; match with `pkill -f`), two
+  `virtiofsd`, and the shim under `/opt/kata/bin`. `kata_patterns` (`sandbox-<id>,` is QEMU's) would not match.
+- *Config and packaging:* Fedora's package ships QEMU only; Cloud Hypervisor came from the upstream static tarball
+  (host kernel 6.8+ per its README). `Ceiling::from_kata`, `tune` and `doctor` read the QEMU section of Kata's TOML.
+**Decision (proposed):** keep QEMU as the default and the only supported hypervisor. Treat Cloud Hypervisor as
+viable but unadopted. Adopt it only on a forcing function (QEMU CVEs or attack surface, a reclaim regression, a
+Kata upgrade that drops QEMU's path); the Kata 4.x Rust runtime has not been tried and should be spiked at the
+same time. If adopted, the work is, in order:
+1. A runtime name and a process-pattern set per hypervisor in `ac-ctr` (the `KATA` const, `kata_patterns`).
+2. Cgroup-based admission in `ac-domain::capacity` and `ac-ctr::capacity`, replacing the `/dev/shm` figure for
+   such hosts; the QEMU path keeps `/dev/shm`.
+3. Enable `+memory` for the agents cgroup subtree; re-test ADR-023's overhead and the nushell run under the
+   default guard (`SWAP_PAGES_S` unset) with `memory.max` set.
+4. Hypervisor-aware `Ceiling`, `tune` rules and `doctor` facts.
+5. Re-run the BaileyServ checks: viewer, egress firewall, backups, pause, resume, fork, desktop smoke.
+**Alternatives considered:**
+- *Firecracker, standalone or through Kata:* no virtio-fs, no GPU, free page reporting still a developer preview.
+- *libkrun (crun-krun, smolvm):* has virtio-fs and free page reporting but is not a Kata-style shim; needs a new
+  adapter and answers for egress firewalling and the guest kernel. Not tested.
+- *Edera:* Xen host or an unreleased KVM port; commercial core.
+- *Unikraft, Nanos, OSv:* single-process guests.
+- *gVisor:* rejected for the wall in ADR-025.
+- *QEMU `microvm` machine type:* keeps QEMU's attack surface for a boot-time gain.
+**Consequences:** nothing changes in the product. `/opt/kata`, `/usr/local/bin/containerd-shim-kata-clh-v2` and a
+spike config remain on BaileyServ outside the dnf install; `sudo rm -rf /opt/kata /usr/local/bin/containerd-shim-kata-clh-v2`
+removes them. The full survey and sources are in the project file `agent-cloud/research/microvm-candidates-2026-12-30.md`.
+**Not tested:** repeat runs, `ac-ctr` end to end, viewer, egress, backups, pause/resume/fork, sizes other than
+2048 and 6144, Kata 4.x, `memory.max` under a big build.
